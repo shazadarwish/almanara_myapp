@@ -6,6 +6,7 @@ class Book {
   int quantity;
   double price;
   String description;
+  String? imageAsset;
   bool isFavorite;
 
   Book({
@@ -16,6 +17,7 @@ class Book {
     required this.quantity,
     required this.price,
     required this.description,
+    this.imageAsset,
     this.isFavorite = false,
   });
 }
