@@ -27,8 +27,8 @@ class BorrowOrder {
   final String bookId;
   final String bookTitle;
   final String returnDate;
-  String status; // قيد التحضير - تم الإرسال - مستلمة
-  String paymentStatus; // غير مدفوع - مدفوع
+  String status;
+  String paymentStatus;
   final String location;
   final DateTime orderDate;
 

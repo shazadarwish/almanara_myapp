@@ -14,8 +14,44 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  final TextEditingController _searchController = TextEditingController();
   String _selectedCategory = 'الكل';
   String _searchQuery = '';
+  bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _refreshCatalog(showLoader: false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshCatalog({bool showLoader = true}) async {
+    if (showLoader && mounted) {
+      setState(() => _isRefreshing = true);
+    }
+    try {
+      await Future.wait([
+        appState.fetchBooksApi(
+          search: _searchQuery,
+          category: _selectedCategory,
+        ),
+        if (appState.hasToken) appState.fetchNotificationsApi(),
+      ]);
+    } finally {
+      if (mounted && showLoader) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
 
   String _coverAssetForBookId(String id) {
     switch (id) {
@@ -68,8 +104,9 @@ class _HomeScreenState extends State<HomeScreen> {
         final filteredBooks = appState.books.where((book) {
           final matchesCategory =
               _selectedCategory == 'الكل' || book.category == _selectedCategory;
-          final q = _searchQuery.toLowerCase();
+          final q = _searchQuery.trim().toLowerCase();
           final matchesSearch =
+              q.isEmpty ||
               book.title.toLowerCase().contains(q) ||
               book.author.toLowerCase().contains(q) ||
               book.category.toLowerCase().contains(q);
@@ -84,12 +121,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   IconButton(
                     icon: const Icon(Icons.notifications_outlined),
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const NotificationsScreen(),
-                      ),
-                    ),
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const NotificationsScreen(),
+                        ),
+                      );
+                      if (mounted && appState.hasToken) {
+                        appState.fetchNotificationsApi();
+                      }
+                    },
                   ),
                   if (appState.notifications.isNotEmpty)
                     Positioned(
@@ -112,10 +154,15 @@ class _HomeScreenState extends State<HomeScreen> {
               ? FloatingActionButton.extended(
                   backgroundColor: AppColors.primaryOrange,
                   foregroundColor: Colors.white,
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AddBookScreen()),
-                  ),
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AddBookScreen()),
+                    );
+                    if (mounted) {
+                      _refreshCatalog(showLoader: false);
+                    }
+                  },
                   icon: const Icon(Icons.add),
                   label: Text(appState.tr('إضافة كتاب', 'Add Book')),
                 )
@@ -129,7 +176,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   vertical: 8,
                 ),
                 child: TextField(
+                  controller: _searchController,
                   onChanged: (val) => setState(() => _searchQuery = val),
+                  onSubmitted: (_) => _refreshCatalog(showLoader: false),
                   decoration: InputDecoration(
                     filled: true,
                     fillColor: Colors.white,
@@ -141,6 +190,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       Icons.search,
                       color: AppColors.primaryOrange,
                     ),
+                    suffixIcon: _searchQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _searchQuery = '');
+                              _refreshCatalog(showLoader: false);
+                            },
+                          ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                       borderSide: BorderSide.none,
@@ -168,126 +227,141 @@ class _HomeScreenState extends State<HomeScreen> {
                           color: isSelected ? Colors.white : AppColors.textDark,
                           fontWeight: FontWeight.bold,
                         ),
-                        onSelected: (_) =>
-                            setState(() => _selectedCategory = cat),
+                        onSelected: (_) {
+                          setState(() => _selectedCategory = cat);
+                          _refreshCatalog(showLoader: false);
+                        },
                       ),
                     );
                   },
                 ),
               ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: GridView.builder(
-                  padding: const EdgeInsets.all(16),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    childAspectRatio: 0.72,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
+              if (_isRefreshing)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: LinearProgressIndicator(
+                    color: AppColors.primaryOrange,
+                    minHeight: 2,
                   ),
-                  itemCount: filteredBooks.length,
-                  itemBuilder: (context, index) {
-                    final book = filteredBooks[index];
-                    return GestureDetector(
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => BookDetailsScreen(book: book),
+                ),
+              const SizedBox(height: 6),
+              Expanded(
+                child: RefreshIndicator(
+                  color: AppColors.primaryOrange,
+                  onRefresh: () => _refreshCatalog(showLoader: true),
+                  child: GridView.builder(
+                    padding: const EdgeInsets.all(16),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          childAspectRatio: 0.72,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
                         ),
-                      ),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(16),
+                    itemCount: filteredBooks.length,
+                    itemBuilder: (context, index) {
+                      final book = filteredBooks[index];
+                      return GestureDetector(
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => BookDetailsScreen(book: book),
+                          ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Stack(
-                                children: [
-                                  _buildBookCover(book.id),
-                                  Positioned(
-                                    top: 6,
-                                    left: 6,
-                                    child: CircleAvatar(
-                                      radius: 16,
-                                      backgroundColor: Colors.white,
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        icon: Icon(
-                                          book.isFavorite
-                                              ? Icons.favorite
-                                              : Icons.favorite_border,
-                                          size: 18,
-                                          color: AppColors.primaryOrange,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    _buildBookCover(book.id),
+                                    Positioned(
+                                      top: 6,
+                                      left: 6,
+                                      child: CircleAvatar(
+                                        radius: 16,
+                                        backgroundColor: Colors.white,
+                                        child: IconButton(
+                                          padding: EdgeInsets.zero,
+                                          icon: Icon(
+                                            book.isFavorite
+                                                ? Icons.favorite
+                                                : Icons.favorite_border,
+                                            size: 18,
+                                            color: AppColors.primaryOrange,
+                                          ),
+                                          onPressed: () =>
+                                              appState.toggleFavorite(book.id),
                                         ),
-                                        onPressed: () =>
-                                            appState.toggleFavorite(book.id),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    book.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  Text(
-                                    book.author,
-                                    maxLines: 1,
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      color: AppColors.textGrey,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        '${book.price.toInt()} ل.س',
-                                        style: const TextStyle(
-                                          color: AppColors.darkOrange,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                        ),
+                              Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      book.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
                                       ),
-                                      Text(
-                                        appState.tr(
-                                          'متوفر: ${book.quantity}',
-                                          'Qty: ${book.quantity}',
-                                        ),
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: book.quantity > 0
-                                              ? AppColors.successGreen
-                                              : Colors.red,
-                                          fontWeight: FontWeight.bold,
-                                        ),
+                                    ),
+                                    Text(
+                                      book.author,
+                                      maxLines: 1,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppColors.textGrey,
                                       ),
-                                    ],
-                                  ),
-                                ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          '${book.price.toInt()} ل.س',
+                                          style: const TextStyle(
+                                            color: AppColors.darkOrange,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                        Text(
+                                          appState.tr(
+                                            'متوفر: ${book.quantity}',
+                                            'Qty: ${book.quantity}',
+                                          ),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: book.quantity > 0
+                                                ? AppColors.successGreen
+                                                : Colors.red,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ],
