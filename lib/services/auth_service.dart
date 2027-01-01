@@ -1,8 +1,8 @@
 import 'dart:convert';
 
-import '../config/api_config.dart';
-
 import 'package:http/http.dart' as http;
+
+import '../config/api_config.dart';
 
 class AuthSession {
   final String token;
@@ -12,6 +12,15 @@ class AuthSession {
 }
 
 class AuthApiService {
+  Map<String, String> _headers({String? token, String language = 'ar'}) {
+    return {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Accept-Language': language,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
   Future<AuthSession> register({
     required String name,
     required String phone,
@@ -22,10 +31,7 @@ class AuthApiService {
     final response = await http
         .post(
           uri,
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
+          headers: _headers(language: preferredLanguage),
           body: jsonEncode({
             'name': name.trim(),
             'phone': phone.trim(),
@@ -47,16 +53,22 @@ class AuthApiService {
   Future<AuthSession> login({
     required String phone,
     required String password,
+    String? deviceName,
+    String preferredLanguage = 'ar',
   }) async {
     final uri = Uri.parse('${ApiConfig.baseUrl}/login');
+    final body = <String, dynamic>{
+      'phone': phone.trim(),
+      'password': password,
+      if (deviceName != null && deviceName.trim().isNotEmpty)
+        'device_name': deviceName.trim(),
+    };
+
     final response = await http
         .post(
           uri,
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode({'phone': phone.trim(), 'password': password}),
+          headers: _headers(language: preferredLanguage),
+          body: jsonEncode(body),
         )
         .timeout(ApiConfig.timeout);
 
@@ -68,20 +80,18 @@ class AuthApiService {
     return _parseSession(decoded);
   }
 
-  Future<void> logout(String token) async {
+  Future<void> logout(String token, {String preferredLanguage = 'ar'}) async {
     if (token.isEmpty) return;
 
     final uri = Uri.parse('${ApiConfig.baseUrl}/logout');
     final response = await http
         .post(
           uri,
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
+          headers: _headers(token: token, language: preferredLanguage),
         )
         .timeout(ApiConfig.timeout);
+
+    if (response.statusCode == 401) return;
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final decoded = _decodeJson(response);

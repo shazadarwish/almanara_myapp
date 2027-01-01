@@ -13,7 +13,6 @@ class WalletTransaction {
   final double amount; // موجب للشحن، سالب للخصم
   final DateTime date;
   final String type; // 'topup' أو 'order'
-
   WalletTransaction({
     required this.id,
     required this.title,
@@ -25,25 +24,21 @@ class WalletTransaction {
 
 class AppState extends ChangeNotifier {
   final AuthApiService _authApi = AuthApiService();
-
   bool isArabic = true;
   bool isLoggedIn = false;
   bool isLibrarian = false;
   String currentUserPhone = '';
   String currentUserName = '';
-
   // حالة المصادقة مع Laravel Sanctum
   String? authToken;
   Map<String, dynamic>? currentUser;
   bool isAuthLoading = false;
   String? authError;
-
   bool get hasToken => authToken != null && authToken!.isNotEmpty;
-
-  // رصيد المحفظة الإلكترونية للمستعير (ل.س) + سجل الحركات
-  double walletBalance = 5000;
+  // رصيد المحفظة (يُحدّث من الباك إند عبر /profile أو /wallet أو /wallets/top-up)
+  double walletBalance = 0;
   final List<WalletTransaction> walletTransactions = [];
-
+  List<Borrower> borrowers = [];
   List<String> categories = [
     'الكل',
     'برمجة وحاسوب',
@@ -52,87 +47,19 @@ class AppState extends ChangeNotifier {
     'أدب',
     'تاريخ',
   ];
-
-  List<Book> books = [
-    Book(
-      id: 'b1',
-      title: 'مقدمة في هندسة البرمجيات',
-      author: 'د. أحمد خليل',
-      category: 'برمجة وحاسوب',
-      quantity: 5,
-      price: 1500,
-      description: 'مرجع شامل في هندسة البرمجيات والأنظمة البرمجية وتصميم قواعد البيانات.',
-      imageAsset: 'assets/images/ab2',
-    ),
-    Book(
-      id: 'b2',
-      title: 'تطوير تطبيقات الموبايل بـ Flutter',
-      author: 'م. سارة العلي',
-      category: 'برمجة وحاسوب',
-      quantity: 4,
-      price: 2000,
-      description:
-          'دليل عملي لبناء تطبيقات أندرويد و iOS احترافية باستخدام Flutter.',
-      imageAsset: 'assets/images/ab3',
-    ),
-    Book(
-      id: 'b3',
-      title: 'أرض زيكولا',
-      author: 'عمرو عبد الحميد',
-      category: 'روايات',
-      quantity: 8,
-      price: 1000,
-      description:
-          'رواية خيالية مشوقة تدور أحداثها في أرض يتعامل أهلها بوحدات الذكاء.',
-      imageAsset: 'assets/images/ab1',
-    ),
-    Book(
-      id: 'b4',
-      title: 'موجز تاريخ الزمن',
-      author: 'ستيفن هوكينج',
-      category: 'علوم',
-      quantity: 3,
-      price: 2500,
-      description:
-          'شرح مبسط لنظريات الفيزياء الحديثة والثقوب السوداء وأصل الكون.',
-      imageAsset: 'assets/images/ab4',
-    ),
-  ];
-
-  List<BorrowOrder> orders = [
-    BorrowOrder(
-      id: '1042',
-      bookId: 'b1',
-      bookTitle: 'مقدمة في هندسة البرمجيات',
-      returnDate: '2027/01/15',
-      status: 'قيد التحضير',
-      paymentStatus: 'غير مدفوع',
-      location: 'دمشق - البرامكة',
-      orderDate: DateTime(2026, 12, 20),
-    ),
-  ];
-
-  List<AppNotification> notifications = [
-    AppNotification(
-      title: 'تذكير بموعد الإرجاع',
-      body: 'متبقي 3 أيام لإرجاع كتاب "مقدمة في هندسة البرمجيات".',
-      time: 'منذ ساعتين',
-    ),
-    AppNotification(
-      title: 'طلب استعارة جديد',
-      body: 'وصل طلب استعارة رقم #1042 بانتظار المراجعة.',
-      time: 'اليوم 10:30 ص',
-    ),
-  ];
-
+  final Map<String, int> categoryIdsByName = {};
+  List<Book> books = [];
+  List<BorrowOrder> orders = [];
+  List<AppNotification> notifications = [];
+  Map<String, dynamic>? ownerReport;
+  Map<String, dynamic>? borrowerReport;
   String tr(String ar, String en) => isArabic ? ar : en;
-
   Map<String, String> _authHeaders({bool jsonBody = false}) => {
     'Accept': 'application/json',
+    'Accept-Language': isArabic ? 'ar' : 'en',
     if (jsonBody) 'Content-Type': 'application/json',
     if (hasToken) 'Authorization': 'Bearer $authToken',
   };
-
   List<dynamic> _extractList(dynamic decoded) {
     if (decoded is List) return decoded;
     if (decoded is Map<String, dynamic>) {
@@ -144,6 +71,35 @@ class AppState extends ChangeNotifier {
     return const [];
   }
 
+  String extractErrorMessage(http.Response res, String fallback) {
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        final errors = decoded['errors'];
+        if (errors is Map<String, dynamic>) {
+          for (final entry in errors.entries) {
+            final val = entry.value;
+            if (val is List && val.isNotEmpty) {
+              return val.first.toString();
+            }
+          }
+        }
+        if (decoded['message'] != null &&
+            decoded['message'].toString().trim().isNotEmpty) {
+          return decoded['message'].toString();
+        }
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  void _handleUnauthorizedIfNeeded(int statusCode) {
+    if (statusCode == 401) {
+      _clearLocalSession();
+      notifyListeners();
+    }
+  }
+
   void toggleLanguage() {
     updateLanguageApi(!isArabic);
   }
@@ -151,20 +107,18 @@ class AppState extends ChangeNotifier {
   Future<void> updateLanguageApi(bool arabic) async {
     isArabic = arabic;
     notifyListeners();
-
     if (!hasToken) return;
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/profile/language');
-      await http
+      final uri = Uri.parse('${ApiConfig.baseUrl}/profile');
+      final res = await http
           .put(
             uri,
             headers: _authHeaders(jsonBody: true),
             body: jsonEncode({'preferred_language': arabic ? 'ar' : 'en'}),
           )
           .timeout(ApiConfig.timeout);
-    } catch (_) {
-      // نبقي اللغة المحدّثة محلياً إذا لم يكن المسار مفعلاً في الباك إند
-    }
+      _handleUnauthorizedIfNeeded(res.statusCode);
+    } catch (_) {}
   }
 
   void _applySession(
@@ -175,7 +129,6 @@ class AppState extends ChangeNotifier {
   }) {
     authToken = session.token;
     currentUser = session.user;
-
     final roleValue =
         (session.user['role'] ??
                 session.user['type'] ??
@@ -183,44 +136,47 @@ class AppState extends ChangeNotifier {
                 '')
             .toString()
             .toLowerCase();
-
     isLibrarian =
         roleValue.contains('librarian') ||
         roleValue.contains('admin') ||
         roleValue.contains('owner') ||
         fallbackLibrarian;
 
-    final userPhone = (session.user['phone'] ?? fallbackPhone)
+    currentUserPhone = (session.user['phone'] ?? fallbackPhone)
         .toString()
         .trim();
-    final userName = (session.user['name'] ?? fallbackName).toString().trim();
+    currentUserName = (session.user['name'] ?? fallbackName).toString().trim();
 
-    currentUserPhone = userPhone;
-    currentUserName = userName;
+    if (session.user['balance'] != null) {
+      walletBalance =
+          double.tryParse(session.user['balance'].toString()) ?? walletBalance;
+    }
+
+    final lang = (session.user['preferred_language'] ?? '').toString().trim();
+    if (lang == 'ar') isArabic = true;
+    if (lang == 'en') isArabic = false;
     isLoggedIn = true;
   }
 
   Future<void> fetchMeApi() async {
     if (!hasToken) return;
-
     isAuthLoading = true;
     authError = null;
     notifyListeners();
-
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/user');
+      final uri = Uri.parse('${ApiConfig.baseUrl}/profile');
       final response = await http
           .get(uri, headers: _authHeaders())
           .timeout(ApiConfig.timeout);
 
+      _handleUnauthorizedIfNeeded(response.statusCode);
+
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = jsonDecode(response.body);
         final userMap = decoded is Map<String, dynamic>
-            ? (decoded['user'] is Map<String, dynamic>
-                  ? decoded['user'] as Map<String, dynamic>
-                  : (decoded['data'] is Map<String, dynamic>
-                        ? decoded['data'] as Map<String, dynamic>
-                        : decoded))
+            ? (decoded['data'] is Map<String, dynamic>
+                  ? decoded['data'] as Map<String, dynamic>
+                  : decoded)
             : <String, dynamic>{};
 
         currentUser = userMap;
@@ -231,19 +187,137 @@ class AppState extends ChangeNotifier {
             .toString()
             .trim();
 
+        if (userMap['balance'] != null) {
+          walletBalance =
+              double.tryParse(userMap['balance'].toString()) ?? walletBalance;
+        }
+
+        final roleValue = (userMap['role'] ?? '').toString().toLowerCase();
+        if (roleValue.isNotEmpty) {
+          isLibrarian =
+              roleValue == 'owner' ||
+              roleValue == 'admin' ||
+              roleValue == 'librarian';
+        }
+
         final lang = (userMap['preferred_language'] ?? '').toString().trim();
         if (lang == 'ar') isArabic = true;
         if (lang == 'en') isArabic = false;
       }
     } catch (_) {
-      // نبقي البيانات المحلية إذا فشل الجلب المؤقت
     } finally {
       isAuthLoading = false;
       notifyListeners();
     }
   }
 
-  // إنشاء حساب جديد فعلي عبر API وحفظه في قاعدة بيانات Laravel
+  // ================= المحفظة والشحن (إدارة المدير فقط) =================
+  Future<void> fetchWalletApi() async {
+    if (!hasToken) return;
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/wallet');
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        final data = decoded is Map<String, dynamic>
+            ? (decoded['data'] is Map<String, dynamic>
+                  ? decoded['data'] as Map<String, dynamic>
+                  : decoded)
+            : <String, dynamic>{};
+        final rawBalance = data['balance'] ?? data['wallet_balance'];
+        if (rawBalance != null) {
+          walletBalance =
+              double.tryParse(rawBalance.toString()) ?? walletBalance;
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> fetchBorrowersApi({String? search, int page = 1}) async {
+    if (!hasToken) return;
+    try {
+      final query = <String, String>{'page': page.toString()};
+      if (search != null && search.trim().isNotEmpty) {
+        query['search'] = search.trim();
+      }
+      final uri = Uri.parse('${ApiConfig.baseUrl}/borrowers')
+          .replace(queryParameters: query);
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final list = _extractList(jsonDecode(res.body));
+        borrowers = list.whereType<Borrower>().toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> topUpWalletApi(int userId, double amount) async {
+    if (!hasToken) return tr('يرجى تسجيل الدخول', 'Please login');
+    if (amount <= 0) return tr('المبلغ غير صالح', 'Invalid amount');
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/wallets/top-up');
+      final res = await http
+          .post(
+            uri,
+            headers: _authHeaders(jsonBody: true),
+            body: jsonEncode({'user_id': userId, 'amount': amount}),
+          )
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        double? newBalance;
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map<String, dynamic> &&
+              decoded['data'] is Map<String, dynamic>) {
+            final rawNew =
+                (decoded['data'] as Map<String, dynamic>)['new_balance'];
+            if (rawNew != null) {
+              newBalance = double.tryParse(rawNew.toString());
+            }
+          }
+        } catch (_) {}
+        final currentUserId = int.tryParse(
+          (currentUser?['id'] ?? '').toString(),
+        );
+        if (currentUserId != null &&
+            currentUserId == userId &&
+            newBalance != null) {
+          walletBalance = newBalance;
+          notifyListeners();
+        }
+
+        walletTransactions.insert(
+          0,
+          WalletTransaction(
+            id: 'topup_${userId}_${DateTime.now().millisecondsSinceEpoch}',
+            title: tr('شحن رصيد مستعير #$userId', 'Top-up borrower #$userId'),
+            amount: amount,
+            date: DateTime.now(),
+            type: 'topup',
+          ),
+        );
+
+        await Future.wait([
+          fetchWalletApi(),
+          fetchBorrowersApi(),
+          fetchNotificationsApi(),
+        ]);
+        return null;
+      }
+      return extractErrorMessage(res, tr('فشل شحن الرصيد', 'Top-up failed'));
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
   Future<bool> registerApi({
     required String name,
     required String phone,
@@ -253,7 +327,6 @@ class AppState extends ChangeNotifier {
     isAuthLoading = true;
     authError = null;
     notifyListeners();
-
     try {
       final AuthSession session = await _authApi.register(
         name: name,
@@ -261,7 +334,6 @@ class AppState extends ChangeNotifier {
         password: password,
         preferredLanguage: isArabic ? 'ar' : 'en',
       );
-
       _applySession(
         session,
         fallbackPhone: phone,
@@ -278,7 +350,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // تسجيل الدخول الفعلي عبر API (phone + password)
   Future<bool> loginApi({
     required String phone,
     required String password,
@@ -287,19 +358,25 @@ class AppState extends ChangeNotifier {
     isAuthLoading = true;
     authError = null;
     notifyListeners();
-
     try {
       final AuthSession session = await _authApi.login(
         phone: phone,
         password: password,
       );
-
       _applySession(
         session,
         fallbackPhone: phone,
         fallbackName: '',
         fallbackLibrarian: fallbackLibrarian,
       );
+      await Future.wait([
+        fetchMeApi(),
+        fetchWalletApi(),
+        fetchCategoriesApi(),
+        fetchOrdersApi(),
+        fetchNotificationsApi(),
+        if (isLibrarian) fetchBorrowersApi(),
+      ]);
       return true;
     } catch (e) {
       authError = e.toString().replaceFirst('Exception: ', '');
@@ -310,16 +387,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // تسجيل الخروج الفعلي عبر API + تنظيف الجلسة محلياً
   Future<void> logoutApi() async {
     isAuthLoading = true;
     authError = null;
     notifyListeners();
-
     try {
       await _authApi.logout(authToken ?? '');
     } catch (_) {
-      // نكمل مسح الجلسة محلياً حتى لو انتهت صلاحية التوكن على السيرفر
     } finally {
       _clearLocalSession();
       isAuthLoading = false;
@@ -334,9 +408,11 @@ class AppState extends ChangeNotifier {
     currentUserPhone = '';
     isLibrarian = false;
     isLoggedIn = false;
+    walletBalance = 0;
+    borrowers = [];
   }
 
-  // دوال مساعدة متوافقة مع أي شاشة قديمة تستدعيها بشكل متزامن
+  // دوال مساعدة متوافقة مع أي شاشة قديمة تستدعيها محلياً
   void login(String phone, bool asLibrarian) {
     currentUserPhone = phone;
     isLibrarian = asLibrarian;
@@ -349,222 +425,319 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleFavorite(String bookId) {
-    final index = books.indexWhere((b) => b.id == bookId);
-    if (index != -1) {
-      books[index].isFavorite = !books[index].isFavorite;
-      notifyListeners();
-    }
-  }
-
-  void addBook(Book book) {
-    books.insert(0, book);
-    notifyListeners();
-  }
-
-  // شحن رصيد المحفظة الإلكترونية + تسجيل الحركة (محلياً)
-  void topUpWallet(double amount) {
-    if (amount <= 0) return;
-    walletBalance += amount;
-    walletTransactions.insert(
-      0,
-      WalletTransaction(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        title: tr('شحن المحفظة', 'Wallet Top-up'),
-        amount: amount,
-        date: DateTime.now(),
-        type: 'topup',
-      ),
-    );
-    notifications.insert(
-      0,
-      AppNotification(
-        title: tr('شحن المحفظة الإلكترونية', 'Wallet Top-up'),
-        body: tr(
-          'تم إضافة ${amount.toInt()} ل.س إلى رصيدك. الرصيد الحالي: ${walletBalance.toInt()} ل.س.',
-          'Added ${amount.toInt()} SYP. Balance: ${walletBalance.toInt()} SYP.',
-        ),
-        time: tr('الآن', 'Now'),
-      ),
-    );
-    notifyListeners();
-  }
-
-  // إرسال طلب الاستعارة مع التحقق والخصم من المحفظة عند الدفع الإلكتروني
-  // تُرجع null عند النجاح، أو رسالة خطأ إذا كان الرصيد غير كافٍ
-  String? placeOrder(
-    Book book,
-    String returnDate,
-    String location,
-    String paymentMethod,
-  ) {
-    final bool isWalletPayment = paymentMethod == 'دفع إلكتروني';
-    if (isWalletPayment && walletBalance < book.price) {
-      return tr(
-        'رصيد المحفظة غير كافٍ (${walletBalance.toInt()} ل.س). يرجى شحن رصيدك من الملف الشخصي.',
-        'Insufficient wallet balance (${walletBalance.toInt()} SYP). Please top up in Profile.',
-      );
-    }
-
-    final orderId = (1043 + orders.length).toString();
-
-    if (isWalletPayment) {
-      walletBalance -= book.price;
-      walletTransactions.insert(
-        0,
-        WalletTransaction(
-          id: 'tx_$orderId',
-          title: tr('استعارة #$orderId', 'Borrow #$orderId'),
-          amount: -book.price,
-          date: DateTime.now(),
-          type: 'order',
-        ),
-      );
-    }
-
-    orders.insert(
-      0,
-      BorrowOrder(
-        id: orderId,
-        bookId: book.id,
-        bookTitle: book.title,
-        returnDate: returnDate,
-        location: location,
-        paymentStatus: isWalletPayment ? 'مدفوع' : 'غير مدفوع',
-        orderDate: DateTime.now(),
-      ),
-    );
-
-    final walletNote = isWalletPayment
-        ? ' (تم خصم ${book.price.toInt()} ل.س من المحفظة)'
-        : '';
-
-    notifications.insert(
-      0,
-      AppNotification(
-        title: tr('طلب استعارة جديد #$orderId', 'New Order #$orderId'),
-        body: tr(
-          'تم طلب استعارة كتاب "${book.title}" - موعد الإرجاع: $returnDate$walletNote',
-          'Borrow request for "${book.title}" - Return: $returnDate',
-        ),
-        time: tr('الآن', 'Now'),
-      ),
-    );
-    notifyListeners();
-    return null;
-  }
-
-  // تعديل حالة الطلب وتعديل الكمية أوتوماتيكياً عند "تم الإرسال"
-  void updateOrderStatus(String orderId, String newStatus) {
-    final orderIdx = orders.indexWhere((o) => o.id == orderId);
-    if (orderIdx == -1) return;
-    final order = orders[orderIdx];
-    final oldStatus = order.status;
-    order.status = newStatus;
-    if (newStatus == 'تم الإرسال' && oldStatus != 'تم الإرسال') {
-      final bookIdx = books.indexWhere((b) => b.id == order.bookId);
-      if (bookIdx != -1 && books[bookIdx].quantity > 0) {
-        books[bookIdx].quantity -= 1;
-      }
-      notifications.insert(
-        0,
-        AppNotification(
-          title: tr('تم إرسال طلبك #$orderId', 'Order #$orderId Dispatched'),
-          body: tr(
-            'كتاب "${order.bookTitle}" في طريقه إليك. تم تحديث الكمية تلقائياً.',
-            'Book "${order.bookTitle}" is on its way. Stock updated.',
-          ),
-          time: tr('الآن', 'Now'),
-        ),
-      );
-    }
-    notifyListeners();
-  }
-
-  void togglePaymentStatus(String orderId) {
-    final orderIdx = orders.indexWhere((o) => o.id == orderId);
-    if (orderIdx != -1) {
-      orders[orderIdx].paymentStatus = orders[orderIdx].paymentStatus == 'مدفوع'
-          ? 'غير مدفوع'
-          : 'مدفوع';
-      notifyListeners();
-    }
-  }
-
-  // ================= ربط الكتالوج والطلبات والإشعارات مع Laravel API =================
-
-  Future<void> fetchBooksApi({String? search, String? category}) async {
+  // ================= التصنيفات والكتب والمفضلة =================
+  Future<void> fetchCategoriesApi() async {
     try {
-      final query = <String, String>{};
+      final uri = Uri.parse('${ApiConfig.baseUrl}/categories');
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final list = _extractList(jsonDecode(res.body));
+        final names = <String>['الكل'];
+        categoryIdsByName.clear();
+        for (final item in list.whereType<Map<String, dynamic>>()) {
+          final name = (item['name'] ?? '').toString().trim();
+          final id = int.tryParse((item['id'] ?? '').toString());
+          if (name.isNotEmpty) {
+            names.add(name);
+            if (id != null) categoryIdsByName[name] = id;
+          }
+        }
+        if (names.length > 1) {
+          categories = names;
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> fetchBooksApi({
+    String? search,
+    String? category,
+    int page = 1,
+    int perPage = 15,
+  }) async {
+    try {
+      final query = <String, String>{
+        'page': page.toString(),
+        'per_page': perPage.toString(),
+      };
       if (search != null && search.trim().isNotEmpty) {
         query['search'] = search.trim();
       }
-      if (category != null && category.isNotEmpty && category != 'الكل') {
-        query['category'] = category;
+      if (category != null &&
+          category.isNotEmpty &&
+          category != 'الكل' &&
+          category != 'All') {
+        final catId = categoryIdsByName[category];
+        if (catId != null) {
+          query['category_id'] = catId.toString();
+        }
       }
-
       final uri = Uri.parse('${ApiConfig.baseUrl}/books')
-          .replace(queryParameters: query.isEmpty ? null : query);
-
+          .replace(queryParameters: query);
       final res = await http
           .get(uri, headers: _authHeaders())
           .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final list = _extractList(jsonDecode(res.body));
-        books = list.whereType<Map<String, dynamic>>().map((m) {
-          return Book(
-            id: (m['id'] ?? '').toString(),
-            title: (m['title'] ?? '').toString(),
-            author: (m['author'] ?? '').toString(),
-            category: (m['category'] ?? 'الكل').toString(),
-            quantity: int.tryParse((m['quantity'] ?? 0).toString()) ?? 0,
-            price: double.tryParse((m['price'] ?? 0).toString()) ?? 0,
-            description: (m['description'] ?? '').toString(),
-            imageAsset: (m['image_asset'] ?? m['image'] ?? 'assets/images/ab1')
-                .toString(),
-            isFavorite: m['is_favorite'] == true || m['is_favorite'] == 1,
-          );
-        }).toList();
-        notifyListeners();
-      }
-    } catch (_) {
-      // نبقي القائمة الحالية كـ fallback إذا تعذر الاتصال
-    }
-  }
-
-  Future<void> fetchOrdersApi() async {
-    if (!hasToken) return;
-    try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/orders');
-      final res = await http
-          .get(uri, headers: _authHeaders())
-          .timeout(ApiConfig.timeout);
-
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final list = _extractList(jsonDecode(res.body));
-        orders = list.whereType<Map<String, dynamic>>().map((m) {
-          final bookMap = m['book'] is Map<String, dynamic>
-              ? m['book'] as Map<String, dynamic>
-              : const <String, dynamic>{};
-          return BorrowOrder(
-            id: (m['id'] ?? '').toString(),
-            bookId: (m['book_id'] ?? '').toString(),
-            bookTitle: (m['book_title'] ?? bookMap['title'] ?? '').toString(),
-            returnDate: (m['return_date'] ?? '').toString(),
-            status: (m['status'] ?? 'قيد التحضير').toString(),
-            paymentStatus: (m['payment_status'] ?? 'غير مدفوع').toString(),
-            location: (m['location'] ?? '').toString(),
-            orderDate:
-                DateTime.tryParse((m['created_at'] ?? '').toString()) ??
-                DateTime.now(),
-          );
-        }).toList();
+        books = list
+            .whereType<Map<String, dynamic>>()
+            .map(Book.fromJson)
+            .toList();
         notifyListeners();
       }
     } catch (_) {}
   }
 
+  Future<void> toggleFavoriteApi(Book book) async {
+    final nextState = !book.isFavorite;
+    book.isFavorite = nextState;
+    notifyListeners();
+    if (!hasToken) return;
+    try {
+      final res = nextState
+          ? await http
+                .post(
+                  Uri.parse('${ApiConfig.baseUrl}/favorites'),
+                  headers: _authHeaders(jsonBody: true),
+                  body: jsonEncode({
+                    'book_id': int.tryParse(book.id) ?? book.id,
+                  }),
+                )
+                .timeout(ApiConfig.timeout)
+          : await http
+                .delete(
+                  Uri.parse('{ApiConfig.baseUrl}/favorites/{book.id}'),
+                  headers: _authHeaders(),
+                )
+                .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        book.isFavorite = !nextState;
+        notifyListeners();
+      }
+    } catch (_) {
+      book.isFavorite = !nextState;
+      notifyListeners();
+    }
+  }
+
+  // ================= طلبات الاستعارة والإرجاع =================
+  Future<void> fetchOrdersApi({String? scope}) async {
+    if (!hasToken) return;
+    try {
+      final query = <String, String>{};
+      if (scope != null && scope.isNotEmpty) query['scope'] = scope;
+      final uri = Uri.parse('${ApiConfig.baseUrl}/borrowing-requests')
+          .replace(queryParameters: query.isEmpty ? null : query);
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final list = _extractList(jsonDecode(res.body));
+        orders = list
+            .whereType<Map<String, dynamic>>()
+            .map(BorrowOrder.fromJson)
+            .toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> placeBorrowRequestApi({
+    required Book book,
+    required String expectedReturnDate, // YYYY-MM-DD
+    required String deliveryAddress,
+    String? locationDetails,
+    String? paymentNote,
+  }) async {
+    if (!book.isAvailable || book.quantity <= 0) {
+      return tr('الكتاب غير متوفر حالياً', 'Book is currently unavailable');
+    }
+    if (walletBalance < book.price) {
+      return tr(
+        'رصيد المحفظة غير كافٍ (${walletBalance.toInt()}). يرجى طلب شحن من المدير.',
+        'Insufficient wallet balance (${walletBalance.toInt()}).',
+      );
+    }
+    if (!hasToken) {
+      return tr('يرجى تسجيل الدخول أولاً', 'Please login first');
+    }
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/borrowing-requests');
+      final body = <String, dynamic>{
+        'delivery_address': deliveryAddress,
+        'payment_method': 'wallet',
+        'items': [
+          {
+            'book_id': int.tryParse(book.id) ?? book.id,
+            'expected_return_date': expectedReturnDate,
+          },
+        ],
+      };
+      if (locationDetails != null && locationDetails.trim().isNotEmpty) {
+        body['location_details'] = locationDetails.trim();
+      }
+      if (paymentNote != null && paymentNote.trim().isNotEmpty) {
+        body['payment_note'] = paymentNote.trim();
+      }
+      final res = await http
+          .post(
+            uri,
+            headers: _authHeaders(jsonBody: true),
+            body: jsonEncode(body),
+          )
+          .timeout(ApiConfig.timeout);
+
+      _handleUnauthorizedIfNeeded(res.statusCode);
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        walletTransactions.insert(
+          0,
+          WalletTransaction(
+            id: 'order_￼{DateTime.now().millisecondsSinceEpoch}',
+            title: tr('استعارة ${book.title}', 'Borrow ${book.title}'),
+            amount: -book.price,
+            date: DateTime.now(),
+            type: 'order',
+          ),
+        );
+        await Future.wait([
+          fetchOrdersApi(),
+          fetchWalletApi(),
+          fetchBooksApi(),
+          fetchNotificationsApi(),
+        ]);
+        return null;
+      }
+
+      return extractErrorMessage(
+        res,
+        tr('فشل إرسال طلب الاستعارة', 'Failed to place request'),
+      );
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> receiveOrderApi(String orderId) async {
+    if (!hasToken) return tr('يرجى تسجيل الدخول', 'Please login');
+    try {
+      final res = await http
+          .put(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/borrowing-requests/$orderId/receive',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await Future.wait([fetchOrdersApi(), fetchNotificationsApi()]);
+        return null;
+      }
+      return extractErrorMessage(
+        res,
+        tr('تعذر تأكيد الاستلام', 'Failed to confirm receipt'),
+      );
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> cancelOrderUnpaidApi(String orderId) async {
+    if (!hasToken) return tr('يرجى تسجيل الدخول', 'Please login');
+    try {
+      final res = await http
+          .put(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/borrowing-requests/$orderId/payment-status',
+            ),
+            headers: _authHeaders(jsonBody: true),
+            body: jsonEncode({'payment_status': 'unpaid'}),
+          )
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await Future.wait([
+          fetchOrdersApi(),
+          fetchWalletApi(),
+          fetchBooksApi(),
+          fetchNotificationsApi(),
+        ]);
+        return null;
+      }
+      return extractErrorMessage(
+        res,
+        tr('تعذر إلغاء الطلب', 'Failed to cancel order'),
+      );
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> requestItemReturnApi(String itemId) async {
+    if (!hasToken) return tr('يرجى تسجيل الدخول', 'Please login');
+    try {
+      final res = await http
+          .put(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/borrowing-request-items/$itemId/request-return',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await Future.wait([fetchOrdersApi(), fetchNotificationsApi()]);
+        return null;
+      }
+      return extractErrorMessage(
+        res,
+        tr('تعذر إرسال طلب الإرجاع', 'Failed to request return'),
+      );
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  Future<String?> confirmItemReturnApi(String itemId) async {
+    if (!hasToken) return tr('يرجى تسجيل الدخول', 'Please login');
+    try {
+      final res = await http
+          .put(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/borrowing-request-items/$itemId/return',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await Future.wait([
+          fetchOrdersApi(),
+          fetchBooksApi(),
+          fetchNotificationsApi(),
+        ]);
+        return null;
+      }
+      return extractErrorMessage(
+        res,
+        tr('تعذر تأكيد الإرجاع', 'Failed to confirm return'),
+      );
+    } catch (e) {
+      return e.toString();
+    }
+  }
+
+  // ================= الإشعارات والتقارير =================
   Future<void> fetchNotificationsApi() async {
     if (!hasToken) return;
     try {
@@ -572,114 +745,79 @@ class AppState extends ChangeNotifier {
       final res = await http
           .get(uri, headers: _authHeaders())
           .timeout(ApiConfig.timeout);
-
+      _handleUnauthorizedIfNeeded(res.statusCode);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final list = _extractList(jsonDecode(res.body));
-        notifications = list.whereType<Map<String, dynamic>>().map((m) {
-          return AppNotification(
-            title: (m['title'] ?? '').toString(),
-            body: (m['body'] ?? m['message'] ?? '').toString(),
-            time: (m['time'] ?? m['created_at'] ?? '').toString(),
-          );
-        }).toList();
+        notifications = list
+            .whereType<Map<String, dynamic>>()
+            .map(AppNotification.fromJson)
+            .toList();
         notifyListeners();
       }
     } catch (_) {}
   }
 
-  Future<String?> placeOrderApi(
-    Book book,
-    String returnDate,
-    String location,
-    String paymentMethod,
-  ) async {
-    final bool isWalletPayment = paymentMethod == 'دفع إلكتروني';
-    if (isWalletPayment && walletBalance < book.price) {
-      return tr(
-        'رصيد المحفظة غير كافٍ (${walletBalance.toInt()} ل.س). يرجى شحن رصيدك من الملف الشخصي.',
-        'Insufficient wallet balance (${walletBalance.toInt()} SYP). Please top up in Profile.',
-      );
-    }
-
-    if (!hasToken) {
-      return placeOrder(book, returnDate, location, paymentMethod);
-    }
-
+  Future<void> markNotificationReadApi(String notificationId) async {
+    if (!hasToken || notificationId.isEmpty) return;
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/orders');
       final res = await http
-          .post(
-            uri,
-            headers: _authHeaders(jsonBody: true),
-            body: jsonEncode({
-              'book_id': book.id,
-              'return_date': returnDate,
-              'location': location,
-              'payment_method': isWalletPayment ? 'wallet' : 'cash',
-            }),
-          )
-          .timeout(ApiConfig.timeout);
-
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        if (isWalletPayment) {
-          walletBalance -= book.price;
-          walletTransactions.insert(
-            0,
-            WalletTransaction(
-              id: 'tx_${DateTime.now().millisecondsSinceEpoch}',
-              title: tr('استعارة ${book.title}', 'Borrow ${book.title}'),
-              amount: -book.price,
-              date: DateTime.now(),
-              type: 'order',
+          .put(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/notifications/$notificationId/read',
             ),
-          );
-        }
-        await Future.wait([fetchOrdersApi(), fetchNotificationsApi()]);
-        notifyListeners();
-        return null;
-      }
-
-      final decoded = jsonDecode(res.body);
-      if (decoded is Map && decoded['message'] != null) {
-        return decoded['message'].toString();
-      }
-      return tr('فشل إرسال الطلب', 'Failed to place order');
-    } catch (_) {
-      return placeOrder(book, returnDate, location, paymentMethod);
-    }
-  }
-
-  Future<void> updateOrderStatusApi(String orderId, String newStatus) async {
-    updateOrderStatus(orderId, newStatus);
-    if (!hasToken) return;
-    try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/orders/$orderId/status');
-      await http
-          .patch(
-            uri,
-            headers: _authHeaders(jsonBody: true),
-            body: jsonEncode({'status': newStatus}),
+            headers: _authHeaders(),
           )
           .timeout(ApiConfig.timeout);
-      await fetchBooksApi();
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await fetchNotificationsApi();
+      }
     } catch (_) {}
   }
 
-  Future<void> togglePaymentStatusApi(String orderId) async {
-    togglePaymentStatus(orderId);
+  Future<void> markAllNotificationsReadApi() async {
     if (!hasToken) return;
-    final orderIdx = orders.indexWhere((o) => o.id == orderId);
-    if (orderIdx == -1) return;
-    final order = orders[orderIdx];
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/orders/$orderId/payment');
-      await http
-          .patch(
-            uri,
-            headers: _authHeaders(jsonBody: true),
-            body: jsonEncode({'payment_status': order.paymentStatus}),
+      final res = await http
+          .put(
+            Uri.parse('${ApiConfig.baseUrl}/notifications/read-all'),
+            headers: _authHeaders(),
           )
           .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await fetchNotificationsApi();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> fetchReportApi({
+    required String from,
+    required String to,
+  }) async {
+    if (!hasToken) return;
+    final endpoint = isLibrarian ? 'reports/owner' : 'reports/borrower';
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/$endpoint')
+          .replace(queryParameters: {'from': from, 'to': to});
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        final data = decoded is Map<String, dynamic>
+            ? (decoded['data'] is Map<String, dynamic>
+                  ? decoded['data'] as Map<String, dynamic>
+                  : decoded)
+            : <String, dynamic>{};
+        if (isLibrarian) {
+          ownerReport = data;
+        } else {
+          borrowerReport = data;
+        }
+        notifyListeners();
+      }
     } catch (_) {}
   }
 }

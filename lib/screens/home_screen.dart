@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
-import 'add_book_screen.dart';
 import 'book_details_screen.dart';
 import 'notifications_screen.dart';
 
@@ -150,23 +149,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
           ),
-          floatingActionButton: appState.isLibrarian
-              ? FloatingActionButton.extended(
-                  backgroundColor: AppColors.primaryOrange,
-                  foregroundColor: Colors.white,
-                  onPressed: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const AddBookScreen()),
-                    );
-                    if (mounted) {
-                      _refreshCatalog(showLoader: false);
-                    }
-                  },
-                  icon: const Icon(Icons.add),
-                  label: Text(appState.tr('إضافة كتاب', 'Add Book')),
-                )
-              : null,
+          floatingActionButton: null,
           body: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -296,7 +279,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                             color: AppColors.primaryOrange,
                                           ),
                                           onPressed: () =>
-                                              appState.toggleFavorite(book.id),
+                                              appState.toggleFavoriteApi(book),
                                         ),
                                       ),
                                     ),

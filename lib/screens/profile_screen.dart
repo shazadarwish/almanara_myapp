@@ -11,86 +11,213 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
+  final TextEditingController _borrowerSearchController =
+      TextEditingController();
+  bool _isRefreshing = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && appState.hasToken) {
-        appState.fetchMeApi();
+        _refreshProfileData(showLoader: false);
       }
     });
   }
 
-  void _showTopUpDialog(BuildContext context) {
-    final controller = TextEditingController(text: '2000');
-    final presetAmounts = [1000, 2000, 5000, 10000];
+  @override
+  void dispose() {
+    _borrowerSearchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshProfileData({bool showLoader = true}) async {
+    if (!appState.hasToken) return;
+    if (showLoader && mounted) {
+      setState(() => _isRefreshing = true);
+    }
+    try {
+      await Future.wait([
+        appState.fetchMeApi(),
+        appState.fetchWalletApi(),
+        if (appState.isLibrarian)
+          appState.fetchBorrowersApi(search: _borrowerSearchController.text),
+      ]);
+    } finally {
+      if (mounted && showLoader) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  void _showLibrarianTopUpDialog(
+    BuildContext context, {
+    required int userId,
+    required String borrowerName,
+    required String borrowerPhone,
+    required String currentBalanceText,
+  }) {
+    final amountController = TextEditingController(text: '50');
+    final presetAmounts = [25, 50, 100, 200];
+    bool isSubmitting = false;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        title: Text(appState.tr('شحن المحفظة الإلكترونية', 'Top up Wallet')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: controller,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: appState.tr('المبلغ (ل.س)', 'Amount (SYP)'),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          title: Text(appState.tr('شحن رصيد مستعير', 'Top up Borrower Wallet')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$borrowerName ($borrowerPhone)',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                appState.tr(
+                  'الرصيد الحالي: $currentBalanceText',
+                  'Current balance: $currentBalanceText',
+                ),
+                style: const TextStyle(color: AppColors.textGrey, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amountController,
+                enabled: !isSubmitting,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: appState.tr('المبلغ', 'Amount'),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: presetAmounts.map((amount) {
+                  return ActionChip(
+                    label: Text('$amount'),
+                    onPressed: isSubmitting
+                        ? null
+                        : () => amountController.text = amount.toString(),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: Text(appState.tr('إلغاء', 'Cancel')),
             ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: presetAmounts.map((amount) {
-                return ActionChip(
-                  label: Text('$amount ${appState.tr('ل.س', 'SYP')}'),
-                  onPressed: () => controller.text = amount.toString(),
-                );
-              }).toList(),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryOrange,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      final amount =
+                          double.tryParse(amountController.text.trim()) ?? 0;
+                      if (amount <= 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              appState.tr(
+                                'أدخل مبلغاً صحيحاً أكبر من صفر',
+                                'Enter a valid amount greater than zero',
+                              ),
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+
+                      final confirmed = await showDialog<bool>(
+                        context: dialogContext,
+                        builder: (confirmCtx) => AlertDialog(
+                          title: Text(
+                            appState.tr('تأكيد الشحن', 'Confirm Top-up'),
+                          ),
+                          content: Text(
+                            appState.tr(
+                              'هل أنت متأكد من شحن رصيد "$borrowerName" بمبلغ $amount؟',
+                              'Confirm topping up "$borrowerName" with $amount?',
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(confirmCtx, false),
+                              child: Text(appState.tr('تراجع', 'Back')),
+                            ),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primaryOrange,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: () => Navigator.pop(confirmCtx, true),
+                              child: Text(appState.tr('تأكيد', 'Confirm')),
+                            ),
+                          ],
+                        ),
+                      );
+
+                      if (confirmed != true) return;
+
+                      setDialogState(() => isSubmitting = true);
+                      final error = await appState.topUpWalletApi(
+                        userId,
+                        amount,
+                      );
+                      if (!context.mounted) return;
+
+                      if (error != null) {
+                        setDialogState(() => isSubmitting = false);
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(SnackBar(content: Text(error)));
+                        return;
+                      }
+
+                      Navigator.pop(ctx);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            appState.tr(
+                              'تم شحن رصيد $borrowerName بنجاح',
+                              'Topped up $borrowerName successfully',
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+              child: isSubmitting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Text(appState.tr('تأكيد الشحن', 'Confirm')),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(appState.tr('إلغاء', 'Cancel')),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primaryOrange,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () {
-              final amount = double.tryParse(controller.text.trim()) ?? 0;
-              if (amount > 0) {
-                appState.topUpWallet(amount);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      appState.tr(
-                        'تم شحن ${amount.toInt()} ل.س بنجاح',
-                        'Topped up ${amount.toInt()} SYP',
-                      ),
-                    ),
-                  ),
-                );
-              }
-              Navigator.pop(ctx);
-            },
-            child: Text(appState.tr('تأكيد الشحن', 'Confirm')),
-          ),
-        ],
       ),
     ).whenComplete(() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        controller.dispose();
+        amountController.dispose();
       });
     });
   }
@@ -111,12 +238,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return '${date.year}/$month/$day';
   }
 
+  String _formatBalance(dynamic raw) {
+    final value = raw is num
+        ? raw.toDouble()
+        : double.tryParse((raw ?? '').toString()) ?? 0;
+    return value == value.roundToDouble()
+        ? value.toInt().toString()
+        : value.toStringAsFixed(2);
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: appState,
       builder: (context, _) {
-        final isBusy = appState.isAuthLoading;
+        final isBusy = appState.isAuthLoading || _isRefreshing;
         final roleTitle = appState.isLibrarian
             ? appState.tr('صاحب المكتبة', 'Librarian')
             : appState.tr('مستعير كتب', 'Borrower');
@@ -124,208 +260,336 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ? appState.currentUserName
             : roleTitle;
         final transactions = appState.walletTransactions;
+        final balanceText = _formatBalance(appState.walletBalance);
 
         return Scaffold(
-          appBar: AppBar(title: Text(appState.tr('الملف الشخصي', 'Profile'))),
-          body: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              const Center(
-                child: CircleAvatar(
-                  radius: 42,
-                  backgroundColor: AppColors.lightOrange,
-                  child: Icon(
-                    Icons.person,
-                    size: 46,
-                    color: AppColors.primaryOrange,
+          appBar: AppBar(
+            title: Text(appState.tr('الملف الشخصي', 'Profile')),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                onPressed: isBusy ? null : () => _refreshProfileData(),
+              ),
+            ],
+          ),
+          body: RefreshIndicator(
+            color: AppColors.primaryOrange,
+            onRefresh: () => _refreshProfileData(),
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                const Center(
+                  child: CircleAvatar(
+                    radius: 42,
+                    backgroundColor: AppColors.lightOrange,
+                    child: Icon(
+                      Icons.person,
+                      size: 46,
+                      color: AppColors.primaryOrange,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                displayName,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
+                const SizedBox(height: 10),
+                Text(
+                  displayName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
-              ),
-              Text(
-                appState.currentUserPhone,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: AppColors.textGrey),
-              ),
-              const SizedBox(height: 20),
+                Text(
+                  appState.currentUserPhone,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppColors.textGrey),
+                ),
+                const SizedBox(height: 20),
 
-              // بطاقة المحفظة الإلكترونية
-              if (!appState.isLibrarian)
-                Card(
-                  color: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                // بطاقة المحفظة الإلكترونية للمستعير (عرض فقط - الشحن عبر المدير)
+                if (!appState.isLibrarian) ...[
+                  Card(
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.lightOrange,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(
+                              Icons.account_balance_wallet,
+                              color: AppColors.primaryOrange,
+                              size: 28,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  appState.tr('رصيد المحفظة', 'Wallet Balance'),
+                                  style: const TextStyle(
+                                    color: AppColors.textGrey,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  balanceText,
+                                  style: const TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  appState.tr(
+                                    'يتم شحن الرصيد من قِبل المدير وتصلك تفاصيله في الإشعارات.',
+                                    'Top-ups are handled by the librarian and appear in notifications.',
+                                  ),
+                                  style: const TextStyle(
+                                    color: AppColors.textGrey,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: AppColors.lightOrange,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Icon(
-                            Icons.account_balance_wallet,
-                            color: AppColors.primaryOrange,
-                            size: 28,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                appState.tr('رصيد المحفظة', 'Wallet Balance'),
+
+                  if (transactions.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Card(
+                      color: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 6,
+                              ),
+                              child: Text(
+                                appState.tr(
+                                  'سجل حركات المحفظة',
+                                  'Wallet Transactions',
+                                ),
                                 style: const TextStyle(
-                                  color: AppColors.textGrey,
-                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${appState.walletBalance.toInt()} ${appState.tr('ل.س', 'SYP')}',
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
+                            ),
+                            const Divider(height: 1),
+                            ...transactions.take(5).map((tx) {
+                              final isCredit = tx.amount >= 0;
+                              final sign = isCredit ? '+' : '-';
+                              final absAmount = _formatBalance(tx.amount.abs());
+                              return ListTile(
+                                dense: true,
+                                leading: Icon(
+                                  isCredit
+                                      ? Icons.arrow_downward_rounded
+                                      : Icons.arrow_upward_rounded,
+                                  color: isCredit ? Colors.green : Colors.red,
+                                ),
+                                title: Text(tx.title),
+                                subtitle: Text(_formatDate(tx.date)),
+                                trailing: Text(
+                                  '$sign$absAmount',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: isCredit ? Colors.green : Colors.red,
+                                  ),
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+
+                // إدارة وشحن محافظ المستعيرين للمدير
+                if (appState.isLibrarian)
+                  Card(
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.account_balance_wallet,
+                                color: AppColors.primaryOrange,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  appState.tr(
+                                    'شحن محافظ المستعيرين',
+                                    'Borrowers Wallets',
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryOrange,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _borrowerSearchController,
+                            onSubmitted: (val) =>
+                                appState.fetchBorrowersApi(search: val),
+                            decoration: InputDecoration(
+                              hintText: appState.tr(
+                                'بحث بالاسم أو رقم الموبايل...',
+                                'Search by name or phone...',
+                              ),
+                              prefixIcon: const Icon(Icons.search),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              isDense: true,
                             ),
                           ),
-                          onPressed: isBusy
-                              ? null
-                              : () => _showTopUpDialog(context),
-                          icon: const Icon(Icons.add, size: 18),
-                          label: Text(appState.tr('شحن', 'Top up')),
-                        ),
-                      ],
+                          const SizedBox(height: 10),
+                          if (appState.borrowers.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Text(
+                                appState.tr(
+                                  'لا يوجد مستعيرون معروضون حالياً.',
+                                  'No borrowers loaded yet.',
+                                ),
+                                style: const TextStyle(
+                                  color: AppColors.textGrey,
+                                ),
+                              ),
+                            )
+                          else
+                            ...appState.borrowers.map((borrower) {
+                              final userId = borrower.id;
+                              final name = borrower.name;
+                              final phone = borrower.phone;
+                              final borrowerBalance = _formatBalance(
+                                borrower.balance,
+                              );
+                              return Column(
+                                children: [
+                                  const Divider(height: 1),
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(
+                                      name.isEmpty ? '#$userId' : name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      appState.tr(
+                                        '$phone • الرصيد: $borrowerBalance',
+                                        '$phone • Balance: $borrowerBalance',
+                                      ),
+                                    ),
+                                    trailing: ElevatedButton(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor:
+                                            AppColors.primaryOrange,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      onPressed: userId <= 0
+                                          ? null
+                                          : () => _showLibrarianTopUpDialog(
+                                              context,
+                                              userId: userId,
+                                              borrowerName: name.isEmpty
+                                                  ? '#$userId'
+                                                  : name,
+                                              borrowerPhone: phone,
+                                              currentBalanceText:
+                                                  borrowerBalance,
+                                            ),
+                                      child: Text(appState.tr('شحن', 'Top up')),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }),
+                        ],
+                      ),
                     ),
                   ),
-                ),
 
-              // سجل حركات المحفظة
-              if (!appState.isLibrarian && transactions.isNotEmpty) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Card(
                   color: Colors.white,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 6,
-                          ),
-                          child: Text(
-                            appState.tr(
-                              'سجل حركات المحفظة',
-                              'Wallet Transactions',
-                            ),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                            ),
-                          ),
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        activeThumbColor: AppColors.primaryOrange,
+                        title: Text(
+                          appState.tr('اللغة العربية (RTL)', 'Arabic (RTL)'),
                         ),
-                        const Divider(height: 1),
-                        ...transactions.take(5).map((tx) {
-                          final isCredit = tx.amount >= 0;
-                          final sign = isCredit ? '+' : '-';
-                          final absAmount = tx.amount.abs().toInt();
-                          return ListTile(
-                            dense: true,
-                            leading: Icon(
-                              isCredit
-                                  ? Icons.arrow_downward_rounded
-                                  : Icons.arrow_upward_rounded,
-                              color: isCredit ? Colors.green : Colors.red,
-                            ),
-                            title: Text(tx.title),
-                            subtitle: Text(_formatDate(tx.date)),
-                            trailing: Text(
-                              '$sign$absAmount ${appState.tr('ل.س', 'SYP')}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: isCredit ? Colors.green : Colors.red,
-                              ),
-                            ),
-                          );
-                        }),
-                      ],
-                    ),
+                        value: appState.isArabic,
+                        onChanged: isBusy
+                            ? null
+                            : (val) => appState.updateLanguageApi(val),
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: isBusy
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.red,
+                                ),
+                              )
+                            : const Icon(Icons.logout, color: Colors.red),
+                        title: Text(
+                          isBusy
+                              ? appState.tr(
+                                  'جاري تسجيل الخروج...',
+                                  'Logging out...',
+                                )
+                              : appState.tr('تسجيل الخروج', 'Logout'),
+                          style: const TextStyle(color: Colors.red),
+                        ),
+                        onTap: isBusy ? null : () => _handleLogout(context),
+                      ),
+                    ],
                   ),
                 ),
               ],
-
-              const SizedBox(height: 16),
-              Card(
-                color: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      activeThumbColor: AppColors.primaryOrange,
-                      title: Text(
-                        appState.tr('اللغة العربية (RTL)', 'Arabic (RTL)'),
-                      ),
-                      value: appState.isArabic,
-                      onChanged: isBusy
-                          ? null
-                          : (val) => appState.updateLanguageApi(val),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: isBusy
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.red,
-                              ),
-                            )
-                          : const Icon(Icons.logout, color: Colors.red),
-                      title: Text(
-                        isBusy
-                            ? appState.tr(
-                                'جاري تسجيل الخروج...',
-                                'Logging out...',
-                              )
-                            : appState.tr('تسجيل الخروج', 'Logout'),
-                        style: const TextStyle(color: Colors.red),
-                      ),
-                      onTap: isBusy ? null : () => _handleLogout(context),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
         );
       },
