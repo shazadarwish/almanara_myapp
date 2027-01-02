@@ -29,12 +29,55 @@ class AppState extends ChangeNotifier {
   bool isLibrarian = false;
   String currentUserPhone = '';
   String currentUserName = '';
+
   // حالة المصادقة مع Laravel Sanctum
   String? authToken;
   Map<String, dynamic>? currentUser;
   bool isAuthLoading = false;
   String? authError;
   bool get hasToken => authToken != null && authToken!.isNotEmpty;
+
+  // حالة ربط تيليغرام (OTP)
+  String telegramBotUsername = '@ttvh_bot';
+  bool get isTelegramLinked {
+    final user = currentUser;
+    if (user == null) return false;
+
+    final chatId = user['telegram_chat_id'] ?? user['telegram_id'];
+    if (chatId != null &&
+        chatId.toString().trim().isNotEmpty &&
+        chatId.toString().trim().toLowerCase() != 'null') {
+      return true;
+    }
+
+    final linkedAt = user['telegram_linked_at'];
+    if (linkedAt != null &&
+        linkedAt.toString().trim().isNotEmpty &&
+        linkedAt.toString().trim().toLowerCase() != 'null') {
+      return true;
+    }
+
+    final linked =
+        user['telegram_linked'] ??
+        user['is_telegram_linked'] ??
+        user['has_telegram'] ??
+        user['telegram_connected'];
+    if (linked == true ||
+        linked.toString() == '1' ||
+        linked.toString().toLowerCase() == 'true') {
+      return true;
+    }
+
+    final tgUser = user['telegram_username'];
+    return tgUser != null &&
+        tgUser.toString().trim().isNotEmpty &&
+        tgUser.toString().trim().toLowerCase() != 'null';
+  }
+
+  /// تنبيه للمستخدم العادي غير المربوط بعد تسجيل الدخول
+  bool get needsTelegramLinkReminder =>
+      isLoggedIn && !isLibrarian && !isTelegramLinked;
+
   // رصيد المحفظة (يُحدّث من الباك إند عبر /profile أو /wallet أو /wallets/top-up)
   double walletBalance = 0;
   final List<WalletTransaction> walletTransactions = [];
@@ -53,13 +96,22 @@ class AppState extends ChangeNotifier {
   List<AppNotification> notifications = [];
   Map<String, dynamic>? ownerReport;
   Map<String, dynamic>? borrowerReport;
+
   String tr(String ar, String en) => isArabic ? ar : en;
+
   Map<String, String> _authHeaders({bool jsonBody = false}) => {
     'Accept': 'application/json',
     'Accept-Language': isArabic ? 'ar' : 'en',
     if (jsonBody) 'Content-Type': 'application/json',
     if (hasToken) 'Authorization': 'Bearer $authToken',
   };
+
+  Map<String, String> _publicHeaders() => {
+    'Accept': 'application/json',
+    'Accept-Language': isArabic ? 'ar' : 'en',
+    'Content-Type': 'application/json',
+  };
+
   List<dynamic> _extractList(dynamic decoded) {
     if (decoded is List) return decoded;
     if (decoded is Map<String, dynamic>) {
@@ -173,11 +225,19 @@ class AppState extends ChangeNotifier {
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = jsonDecode(response.body);
-        final userMap = decoded is Map<String, dynamic>
-            ? (decoded['data'] is Map<String, dynamic>
-                  ? decoded['data'] as Map<String, dynamic>
-                  : decoded)
-            : <String, dynamic>{};
+        Map<String, dynamic> userMap = <String, dynamic>{};
+        if (decoded is Map<String, dynamic>) {
+          final data = decoded['data'];
+          if (data is Map<String, dynamic>) {
+            userMap = data['user'] is Map<String, dynamic>
+                ? Map<String, dynamic>.from(
+                    data['user'] as Map<String, dynamic>,
+                  )
+                : Map<String, dynamic>.from(data);
+          } else {
+            userMap = Map<String, dynamic>.from(decoded);
+          }
+        }
 
         currentUser = userMap;
         currentUserName = (userMap['name'] ?? currentUserName)
@@ -208,6 +268,226 @@ class AppState extends ChangeNotifier {
     } finally {
       isAuthLoading = false;
       notifyListeners();
+    }
+  }
+
+  // ================= ربط تيليغرام واستعادة كلمة المرور (OTP) =================
+  Future<void> fetchTelegramBotInfoApi() async {
+    if (!hasToken) return;
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/telegrambot/');
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final bot =
+              decoded['bot_username'] ??
+              decoded['username'] ??
+              (decoded['data'] is Map
+                  ? (decoded['data'] as Map)['bot_username']
+                  : null);
+          if (bot != null && bot.toString().trim().isNotEmpty) {
+            final clean = bot.toString().trim();
+            telegramBotUsername = clean.startsWith('@') ? clean : '@$clean';
+            notifyListeners();
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<({String? error, String? url})> generateTelegramLinkTokenApi() async {
+    if (!hasToken) {
+      return (
+        error: tr('يرجى تسجيل الدخول أولاً', 'Please login first'),
+        url: null,
+      );
+    }
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/telegram/link-token');
+      final res = await http
+          .post(uri, headers: _authHeaders(jsonBody: true))
+          .timeout(ApiConfig.timeout);
+      _handleUnauthorizedIfNeeded(res.statusCode);
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        final map = decoded is Map<String, dynamic>
+            ? decoded
+            : <String, dynamic>{};
+        final dataMap = map['data'] is Map<String, dynamic>
+            ? map['data'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+
+        final rawUrl =
+            (dataMap['deep_link'] ??
+                    dataMap['link'] ??
+                    dataMap['url'] ??
+                    dataMap['bot_url'] ??
+                    map['deep_link'] ??
+                    map['link'] ??
+                    map['url'] ??
+                    map['bot_url'])
+                ?.toString()
+                .trim();
+
+        String? url = (rawUrl != null && rawUrl.isNotEmpty) ? rawUrl : null;
+
+        // احتياط: إذا رجع token بدون deep_link نبني رابط البوت تلقائياً
+        if (url == null) {
+          final token = (dataMap['token'] ?? map['token'])?.toString().trim();
+          final botUsername =
+              (dataMap['bot_username'] ?? map['bot_username'] ?? 'ttvh_bot')
+                  .toString()
+                  .trim()
+                  .replaceFirst('@', '');
+          if (token != null && token.isNotEmpty) {
+            url = 'https://t.me/$botUsername?start=$token';
+          }
+        }
+
+        if (url == null || url.isEmpty) {
+          return (
+            error: tr('لم يرجع السيرفر رابط الربط', 'Link URL not returned'),
+            url: null,
+          );
+        }
+        return (error: null, url: url);
+      }
+
+      return (
+        error: extractErrorMessage(
+          res,
+          tr('تعذر توليد رابط الربط', 'Failed to generate link'),
+        ),
+        url: null,
+      );
+    } catch (e) {
+      return (error: e.toString(), url: null);
+    }
+  }
+
+  Future<({String? error, int? retryAfterSeconds})> sendForgotPasswordOtpApi(
+    String phone,
+  ) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/forgot-password');
+      final res = await http
+          .post(
+            uri,
+            headers: _publicHeaders(),
+            body: jsonEncode({'phone': phone.trim()}),
+          )
+          .timeout(ApiConfig.timeout);
+
+      if (res.statusCode == 429) {
+        final retryHeader = int.tryParse(res.headers['retry-after'] ?? '');
+        return (
+          error: extractErrorMessage(
+            res,
+            tr(
+              'تم تجاوز حد الطلبات، يرجى الانتظار',
+              'Too many requests, please wait',
+            ),
+          ),
+          retryAfterSeconds: retryHeader ?? 60,
+        );
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return (error: null, retryAfterSeconds: null);
+      }
+
+      return (
+        error: extractErrorMessage(
+          res,
+          tr('تعذر إرسال رمز التحقق', 'Failed to send OTP'),
+        ),
+        retryAfterSeconds: null,
+      );
+    } catch (e) {
+      return (error: e.toString(), retryAfterSeconds: null);
+    }
+  }
+
+  Future<({String? error, String? resetToken})> verifyForgotPasswordOtpApi({
+    required String phone,
+    required String otp,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/verify-otp');
+      final res = await http
+          .post(
+            uri,
+            headers: _publicHeaders(),
+            body: jsonEncode({'phone': phone.trim(), 'otp': otp.trim()}),
+          )
+          .timeout(ApiConfig.timeout);
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        final map = decoded is Map<String, dynamic>
+            ? decoded
+            : <String, dynamic>{};
+        final dataMap = map['data'] is Map<String, dynamic>
+            ? map['data'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final token =
+            (map['reset_token'] ?? map['token'] ?? dataMap['reset_token'])
+                ?.toString()
+                .trim();
+        if (token == null || token.isEmpty) {
+          return (
+            error: tr('لم يتم استلام رمز إعادة التعيين', 'Missing reset token'),
+            resetToken: null,
+          );
+        }
+        return (error: null, resetToken: token);
+      }
+
+      return (
+        error: extractErrorMessage(
+          res,
+          tr('رمز التحقق غير صحيح أو منتهي', 'Invalid or expired OTP'),
+        ),
+        resetToken: null,
+      );
+    } catch (e) {
+      return (error: e.toString(), resetToken: null);
+    }
+  }
+
+  Future<String?> resetPasswordWithTokenApi({
+    required String phone,
+    required String resetToken,
+    required String password,
+    required String passwordConfirmation,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/reset-password');
+      final res = await http
+          .post(
+            uri,
+            headers: _publicHeaders(),
+            body: jsonEncode({
+              'phone': phone.trim(),
+              'reset_token': resetToken,
+              'password': password,
+              'password_confirmation': passwordConfirmation,
+            }),
+          )
+          .timeout(ApiConfig.timeout);
+
+      if (res.statusCode >= 200 && res.statusCode < 300) return null;
+      return extractErrorMessage(
+        res,
+        tr('تعذر تحديث كلمة المرور', 'Failed to reset password'),
+      );
+    } catch (e) {
+      return e.toString();
     }
   }
 
@@ -371,6 +651,7 @@ class AppState extends ChangeNotifier {
       );
       await Future.wait([
         fetchMeApi(),
+        fetchTelegramBotInfoApi(),
         fetchWalletApi(),
         fetchCategoriesApi(),
         fetchOrdersApi(),
@@ -512,7 +793,7 @@ class AppState extends ChangeNotifier {
                 .timeout(ApiConfig.timeout)
           : await http
                 .delete(
-                  Uri.parse('{ApiConfig.baseUrl}/favorites/{book.id}'),
+                  Uri.parse('${ApiConfig.baseUrl}/favorites/${book.id}'),
                   headers: _authHeaders(),
                 )
                 .timeout(ApiConfig.timeout);
@@ -602,7 +883,7 @@ class AppState extends ChangeNotifier {
         walletTransactions.insert(
           0,
           WalletTransaction(
-            id: 'order_￼{DateTime.now().millisecondsSinceEpoch}',
+            id: 'order_${DateTime.now().millisecondsSinceEpoch}',
             title: tr('استعارة ${book.title}', 'Borrow ${book.title}'),
             amount: -book.price,
             date: DateTime.now(),
@@ -790,36 +1071,6 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
   }
-
-  Future<void> fetchReportApi({
-    required String from,
-    required String to,
-  }) async {
-    if (!hasToken) return;
-    final endpoint = isLibrarian ? 'reports/owner' : 'reports/borrower';
-    try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/$endpoint')
-          .replace(queryParameters: {'from': from, 'to': to});
-      final res = await http
-          .get(uri, headers: _authHeaders())
-          .timeout(ApiConfig.timeout);
-      _handleUnauthorizedIfNeeded(res.statusCode);
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final decoded = jsonDecode(res.body);
-        final data = decoded is Map<String, dynamic>
-            ? (decoded['data'] is Map<String, dynamic>
-                  ? decoded['data'] as Map<String, dynamic>
-                  : decoded)
-            : <String, dynamic>{};
-        if (isLibrarian) {
-          ownerReport = data;
-        } else {
-          borrowerReport = data;
-        }
-        notifyListeners();
-      }
-    } catch (_) {}
-  }
 }
 
-final AppState appState = AppState();
+final appState = AppState();

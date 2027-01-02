@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
@@ -14,6 +15,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final TextEditingController _borrowerSearchController =
       TextEditingController();
   bool _isRefreshing = false;
+  bool _isLinkingTelegram = false;
+  bool _hasShownTelegramReminder = false;
 
   @override
   void initState() {
@@ -31,6 +34,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.dispose();
   }
 
+  void _showTelegramReminderIfNeeded() {
+    if (!mounted || _hasShownTelegramReminder) return;
+    if (!appState.needsTelegramLinkReminder) return;
+
+    _hasShownTelegramReminder = true;
+    final bot = appState.telegramBotUsername;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text(
+          appState.tr(
+            'نصيحة: اربط حسابك ببوت $bot من صفحة ملفك لتتمكن من استعادة كلمة السر عند نسيانها.',
+            'Tip: Link your account to $bot from your profile to recover your password via OTP.',
+          ),
+        ),
+        action: SnackBarAction(
+          label: appState.tr('ربط الآن', 'Link'),
+          onPressed: () => _handleLinkTelegram(context),
+        ),
+      ),
+    );
+  }
+
   Future<void> _refreshProfileData({bool showLoader = true}) async {
     if (!appState.hasToken) return;
     if (showLoader && mounted) {
@@ -39,13 +65,68 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       await Future.wait([
         appState.fetchMeApi(),
+        appState.fetchTelegramBotInfoApi(),
         appState.fetchWalletApi(),
         if (appState.isLibrarian)
           appState.fetchBorrowersApi(search: _borrowerSearchController.text),
       ]);
+      _showTelegramReminderIfNeeded();
     } finally {
       if (mounted && showLoader) {
         setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  Future<void> _handleLinkTelegram(BuildContext context) async {
+    if (_isLinkingTelegram) return;
+    setState(() => _isLinkingTelegram = true);
+
+    try {
+      final res = await appState.generateTelegramLinkTokenApi();
+      if (!context.mounted) return;
+
+      if (res.error != null || res.url == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.error ?? 'تعذر توليد الرابط')),
+        );
+        return;
+      }
+
+      final uri = Uri.tryParse(res.url!);
+      bool launched = false;
+      if (uri != null && await canLaunchUrl(uri)) {
+        launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+
+      if (!context.mounted) return;
+      final bot = appState.telegramBotUsername;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 7),
+          content: Text(
+            launched
+                ? appState.tr(
+                    'تم فتح رابط الربط. اضغط Start أو أرسل /start داخل $bot لإتمام الربط.',
+                    'Link opened. Tap Start or send /start in $bot to complete linking.',
+                  )
+                : appState.tr(
+                    'تعذر فتح تيليغرام تلقائياً. الرابط: ${res.url}',
+                    'Could not open Telegram automatically. Link: ${res.url}',
+                  ),
+          ),
+        ),
+      );
+
+      if (launched && appState.hasToken) {
+        await Future.delayed(const Duration(seconds: 2));
+        if (mounted) {
+          await _refreshProfileData(showLoader: false);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLinkingTelegram = false);
       }
     }
   }
@@ -223,6 +304,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _handleLogout(BuildContext context) async {
+    _hasShownTelegramReminder = false;
     await appState.logoutApi();
     if (!context.mounted) return;
 
@@ -261,6 +343,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             : roleTitle;
         final transactions = appState.walletTransactions;
         final balanceText = _formatBalance(appState.walletBalance);
+        final isLinked = appState.isTelegramLinked;
+        final botUsername = appState.telegramBotUsername;
 
         return Scaffold(
           appBar: AppBar(
@@ -304,6 +388,117 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   style: const TextStyle(color: AppColors.textGrey),
                 ),
                 const SizedBox(height: 20),
+
+                // بطاقة ربط حساب تيليغرام (للمستخدم العادي)
+                if (!appState.isLibrarian) ...[
+                  Card(
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: isLinked
+                                      ? Colors.green.withValues(alpha: 0.12)
+                                      : AppColors.lightOrange,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  Icons.send_rounded,
+                                  color: isLinked
+                                      ? Colors.green
+                                      : AppColors.primaryOrange,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      appState.tr(
+                                        'ربط حساب تيليغرام',
+                                        'Link Telegram Account',
+                                      ),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isLinked
+                                          ? appState.tr(
+                                              'الحالة: مربوط ($botUsername)',
+                                              'Status: Linked ($botUsername)',
+                                            )
+                                          : appState.tr(
+                                              'الحالة: غير مربوط',
+                                              'Status: Not Linked',
+                                            ),
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: isLinked
+                                            ? Colors.green
+                                            : AppColors.darkOrange,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.primaryOrange,
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: (isBusy || _isLinkingTelegram)
+                                    ? null
+                                    : () => _handleLinkTelegram(context),
+                                child: _isLinkingTelegram
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : Text(
+                                        appState.tr(
+                                          isLinked ? 'إعادة الربط' : 'ربط',
+                                          isLinked ? 'Relink' : 'Link',
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            appState.tr(
+                              'بعد الضغط على ربط سيُفتح رابط خاص بالبوت $botUsername؛ اضغط Start داخل البوت لتفعيل استعادة كلمة السر عبر OTP.',
+                              'Tapping Link opens a unique $botUsername URL; tap Start in the bot to enable OTP password recovery.',
+                            ),
+                            style: const TextStyle(
+                              color: AppColors.textGrey,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
 
                 // بطاقة المحفظة الإلكترونية للمستعير (عرض فقط - الشحن عبر المدير)
                 if (!appState.isLibrarian) ...[
@@ -575,12 +770,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               )
                             : const Icon(Icons.logout, color: Colors.red),
                         title: Text(
-                          isBusy
-                              ? appState.tr(
-                                  'جاري تسجيل الخروج...',
-                                  'Logging out...',
-                                )
-                              : appState.tr('تسجيل الخروج', 'Logout'),
+                          appState.tr('تسجيل الخروج', 'Logout'),
                           style: const TextStyle(color: Colors.red),
                         ),
                         onTap: isBusy ? null : () => _handleLogout(context),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
+import 'forget_password_flow_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -32,6 +33,15 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openForgotPassword() async {
+    final phone = _phoneController.text.trim();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ForgetPasswordFlowScreen(initialPhone: phone),
+      ),
+    );
   }
 
   Future<void> _submit() async {
@@ -267,27 +277,51 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                   ),
-                  TextButton(
-                    onPressed: isLoading
-                        ? null
-                        : () => setState(
-                            () => _isRegisterMode = !_isRegisterMode,
+                  const SizedBox(height: 8),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    children: [
+                      TextButton(
+                        onPressed: isLoading
+                            ? null
+                            : () => setState(
+                                () => _isRegisterMode = !_isRegisterMode,
+                              ),
+                        child: Text(
+                          _isRegisterMode
+                              ? appState.tr(
+                                  'لديك حساب بالفعل؟ تسجيل الدخول',
+                                  'Already have an account? Login',
+                                )
+                              : appState.tr(
+                                  'إنشاء حساب جديد',
+                                  'Create Account',
+                                ),
+                          style: const TextStyle(
+                            color: AppColors.darkOrange,
+                            fontWeight: FontWeight.bold,
                           ),
-                    child: Text(
-                      _isRegisterMode
-                          ? appState.tr(
-                              'لديك حساب بالفعل؟ تسجيل الدخول',
-                              'Already have an account? Login',
-                            )
-                          : appState.tr(
-                              'ليس لديك حساب؟ إنشاء حساب جديد',
-                              'New user? Create an account',
-                            ),
-                      style: const TextStyle(
-                        color: AppColors.darkOrange,
-                        fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
+                      if (!_isRegisterMode) ...[
+                        const Text(
+                          '•',
+                          style: TextStyle(color: AppColors.textGrey),
+                        ),
+                        TextButton(
+                          onPressed: isLoading ? null : _openForgotPassword,
+                          child: Text(
+                            appState.tr('نسيان كلمة السر', 'Forgot Password'),
+                            style: const TextStyle(
+                              color: AppColors.primaryOrange,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
